@@ -6,7 +6,7 @@
  * defaults; unknown keys are ignored; an invalid value falls back to its
  * default with a warning.
  *
- *   { "maxDepth": 1 }
+ *   { "maxDepth": 1, "model": "provider/model", "thinking": "high", "contextWindow": 500000 }
  *
  * maxDepth — how many levels of agents may exist below the main session.
  *   1 (default): the main session spawns sub-agents; sub-agents cannot spawn.
@@ -17,8 +17,15 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
 export interface SubagentConfig {
 	maxDepth: number;
+	/** Default for new children; explicit agent_spawn arguments take precedence. */
+	model?: string;
+	thinking?: (typeof THINKING_LEVELS)[number];
+	/** Child-only context-window cap in tokens; omission keeps the model's window. */
+	contextWindow?: number;
 }
 
 export const DEFAULT_CONFIG: SubagentConfig = { maxDepth: 1 };
@@ -43,10 +50,24 @@ export function parseConfig(text: string): { config: SubagentConfig; warnings: s
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
 		return { config, warnings: ["expected a JSON object; using defaults"] };
 	}
-	const { maxDepth } = raw as Record<string, unknown>;
+	const { maxDepth, model, thinking, contextWindow } = raw as Record<string, unknown>;
 	if (maxDepth !== undefined) {
 		if (typeof maxDepth === "number" && Number.isInteger(maxDepth) && maxDepth >= 1) config.maxDepth = maxDepth;
 		else warnings.push(`maxDepth must be an integer >= 1 (got ${JSON.stringify(maxDepth)}); using ${config.maxDepth}`);
+	}
+	if (model !== undefined) {
+		if (typeof model === "string" && model.trim().length > 0 && !model.includes("\0")) config.model = model.trim();
+		else warnings.push("model must be a nonempty model name; inheriting the current model");
+	}
+	if (thinking !== undefined) {
+		const level = THINKING_LEVELS.find((value) => value === thinking);
+		if (level !== undefined) config.thinking = level;
+		else warnings.push(`thinking must be one of ${THINKING_LEVELS.join(", ")}; inheriting the current thinking level`);
+	}
+	if (contextWindow !== undefined) {
+		if (typeof contextWindow === "number" && Number.isSafeInteger(contextWindow) && contextWindow > 0) {
+			config.contextWindow = contextWindow;
+		} else warnings.push("contextWindow must be a positive safe integer in tokens; using the model's context window");
 	}
 	return { config, warnings };
 }

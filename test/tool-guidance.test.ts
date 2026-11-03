@@ -57,7 +57,8 @@ test("tool guidance stays English and leaves coordination policy to the skill", 
 test("parameter descriptions explain fields without embedding coordination policy", () => {
 	const schema = JSON.stringify(guidance("agent_spawn").parameters);
 	assert.doesNotMatch(schema, /don't switch|don't change|cheaper model|risky\/looping|cannot do anything useful/);
-	assert.match(schema, /Omit to inherit your current model/);
+	assert.match(schema, /Omit to use the configured sub-agent model, or inherit your current model when not configured/);
+	assert.match(schema, /configured sub-agent thinking level/);
 	assert.match(schema, /Tool allowlist/);
 });
 

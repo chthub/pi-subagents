@@ -20,15 +20,24 @@ interface LaunchRecord {
 	custom?: string;
 	inherited: string;
 	agentDir: string;
+	contextWindow?: string;
+	config?: string;
 }
 
 function runHost(
 	t: TestContext,
-	mode: "parallel" | "rejected" | "idle-exit" | "spawn" | "internal-spawn" | "internal-revive",
+	mode: "parallel" | "rejected" | "idle-exit" | "spawn" | "nested-spawn" | "internal-spawn" | "internal-revive",
 	hook: "none" | "inject" | "error" | "invalid" | "malformed-error" = "none",
+	options: {
+		config?: Record<string, unknown>;
+		inheritedConfig?: Record<string, unknown>;
+		spawn?: Record<string, unknown>;
+	} = {},
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-revival-test-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const configFile = join(dir, "pi-subagents.json");
+	writeFileSync(configFile, JSON.stringify(options.config ?? {}));
 	const log = join(dir, "prompts.jsonl");
 	writeFileSync(log, "");
 	const launchLog = join(dir, "launches.jsonl");
@@ -45,9 +54,12 @@ function runHost(
 			env: {
 				...process.env,
 				PATH: `${dir}:${process.env.PATH}`,
-				PI_SUBAGENT_AGENT_ID: "",
-				PI_SUBAGENT_DEPTH: "0",
-				PI_SUBAGENT_MAX_DEPTH: "1",
+				PI_SUBAGENT_AGENT_ID: mode === "nested-spawn" ? "parent-child" : "",
+				PI_SUBAGENT_DEPTH: mode === "nested-spawn" ? "1" : "0",
+				PI_SUBAGENT_MAX_DEPTH: mode === "nested-spawn" ? "2" : "1",
+				PI_SUBAGENT_CONFIG_JSON: options.inheritedConfig ? JSON.stringify(options.inheritedConfig) : "",
+				PI_SUBAGENT_CONFIG: configFile,
+				REVIVAL_TEST_SPAWN_OPTIONS: JSON.stringify(options.spawn ?? {}),
 				REVIVAL_TEST_LOG: log,
 				REVIVAL_TEST_LAUNCH_LOG: launchLog,
 				REVIVAL_TEST_HOOK: hook,
@@ -118,6 +130,65 @@ for (const mode of ["spawn", "parallel"] as const) {
 		});
 	}
 }
+
+for (const mode of ["spawn", "parallel"] as const) {
+	test(`configured child defaults and context cap reach ${mode} without overriding saved model choices`, (t) => {
+		const config = { model: "gpt-6.1-sol", thinking: "high", contextWindow: 500000 };
+		const { launches, results } = runHost(t, mode, "inject", { config });
+		assert.ok(results.every((result) => !result.isError));
+		const children = launches.filter((entry) => entry.kind === "child");
+		assert.equal(children.length, 1);
+		const child = children[0];
+		assert.equal(child.contextWindow, "500000");
+		assert.deepEqual(JSON.parse(child.config ?? "{}"), { maxDepth: 1, ...config });
+		const extensions = child.args.flatMap((arg, index) => (arg === "--extension" ? [child.args[index + 1]] : []));
+		assert.deepEqual(extensions, ["/example/launch-only-extension.ts", join(root, "context-window.ts")]);
+		if (mode === "spawn") {
+			assert.equal(child.args[child.args.indexOf("--model") + 1], "test/gpt-6.1-sol");
+			assert.equal(child.args[child.args.indexOf("--thinking") + 1], "high");
+		} else {
+			assert.ok(!child.args.includes("--model"));
+			assert.ok(!child.args.includes("--thinking"));
+		}
+	});
+}
+
+test("nested spawns use inherited root defaults rather than a different local config", (t) => {
+	const inheritedConfig = { maxDepth: 2, model: "gpt-6.1-sol", thinking: "high", contextWindow: 500000 };
+	const { launches, results } = runHost(t, "nested-spawn", "none", {
+		config: { model: "missing-local-model", thinking: "off", contextWindow: 123456 },
+		inheritedConfig,
+	});
+	assert.ok(results.every((result) => !result.isError));
+	const child = launches.find((entry) => entry.kind === "child");
+	assert.ok(child);
+	assert.equal(child.depth, "2");
+	assert.equal(child.maxDepth, "2");
+	assert.equal(child.contextWindow, "500000");
+	assert.deepEqual(JSON.parse(child.config ?? "{}"), inheritedConfig);
+	assert.equal(child.args[child.args.indexOf("--model") + 1], "test/gpt-6.1-sol");
+	assert.equal(child.args[child.args.indexOf("--thinking") + 1], "high");
+});
+
+test("explicit spawn model and thinking override configured defaults, including off", (t) => {
+	const { launches, results } = runHost(t, "spawn", "none", {
+		config: { model: "gpt-6.1-sol", thinking: "high" },
+		spawn: { model: "test/explicit-override", thinking: "off" },
+	});
+	assert.ok(results.every((result) => !result.isError));
+	const child = launches.find((entry) => entry.kind === "child");
+	assert.ok(child);
+	assert.equal(child.args[child.args.indexOf("--model") + 1], "test/explicit-override");
+	assert.equal(child.args[child.args.indexOf("--thinking") + 1], "off");
+	assert.ok(!child.args.includes("--extension"));
+});
+
+test("an unavailable configured default model fails before spawning instead of inheriting", (t) => {
+	const { launches, results } = runHost(t, "spawn", "none", { config: { model: "missing-model" } });
+	assert.ok(results.every((result) => result.isError));
+	assert.match(results[0].content[0].text, /Model "missing-model" not available/);
+	assert.equal(launches.filter((entry) => entry.kind === "child").length, 0);
+});
 
 test("launch integration is called again when an exited resident is revived", (t) => {
 	const { launches } = runHost(t, "idle-exit", "inject");

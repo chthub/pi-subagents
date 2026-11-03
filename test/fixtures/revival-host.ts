@@ -31,6 +31,8 @@ if (process.env.REVIVAL_TEST_HOOK !== "none") {
 			launch.env.PI_SUBAGENT_AGENT_ID = "spoof";
 			launch.env.PI_SUBAGENT_DEPTH = "99";
 			launch.env.PI_SUBAGENT_MAX_DEPTH = "99";
+			launch.env.PI_SUBAGENT_CONFIG_JSON = "{}";
+			launch.env.PI_SUBAGENT_CONTEXT_WINDOW = "99";
 			launch.extensions.push("/example/launch-only-extension.ts", "/example/launch-only-extension.ts");
 		}
 	});
@@ -52,6 +54,12 @@ manager.appendCustomEntry(ROSTER_STATE_TYPE, {
 const ctx = {
 	mode: "rpc",
 	cwd: process.cwd(),
+	modelRegistry: {
+		getAvailable: () => [
+			{ provider: "test", id: "gpt-6.1-sol" },
+			{ provider: "test", id: "explicit-override" },
+		],
+	},
 	isIdle: () => true,
 	sessionManager: manager,
 	ui: { setStatus() {}, notify() {} },
@@ -133,10 +141,17 @@ try {
 		);
 		assert.notEqual(replies[0].completion_id, replies[1].completion_id);
 		assert.ok(statusHistory.join(",").includes("idle,running,idle"), JSON.stringify(statusHistory));
-	} else if (process.env.REVIVAL_TEST_MODE === "spawn") {
+	} else if (["spawn", "nested-spawn"].includes(process.env.REVIVAL_TEST_MODE ?? "")) {
 		const spawn = tools.get("agent_spawn");
 		if (!spawn) throw new Error("agent_spawn must be registered");
-		results.push(await execute(spawn, { prompt: "first", label: "launch test", run_in_background: true }));
+		results.push(
+			await execute(spawn, {
+				prompt: "first",
+				label: "launch test",
+				...(process.env.REVIVAL_TEST_MODE === "spawn" ? { run_in_background: true } : {}),
+				...JSON.parse(process.env.REVIVAL_TEST_SPAWN_OPTIONS ?? "{}"),
+			}),
+		);
 	} else if (process.env.REVIVAL_TEST_MODE === "idle-exit") {
 		const waitUntil = async (ready: () => boolean) => {
 			const deadline = Date.now() + 3000;

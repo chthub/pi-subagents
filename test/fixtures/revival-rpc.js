@@ -15,6 +15,8 @@ if (process.env.REVIVAL_TEST_LAUNCH_LOG) {
 			custom: process.env.LAUNCH_ONLY,
 			inherited: process.env.REVIVAL_TEST_INHERITED,
 			agentDir: process.env.PI_CODING_AGENT_DIR,
+			contextWindow: process.env.PI_SUBAGENT_CONTEXT_WINDOW,
+			config: process.env.PI_SUBAGENT_CONFIG_JSON,
 		})}\n`,
 	);
 }
@@ -50,7 +52,11 @@ rl.on("line", (line) => {
 				}, 100);
 			}, 50);
 		}
-		if (!rejected && cmd.type === "prompt" && process.env.REVIVAL_TEST_MODE === "idle-exit") {
+		if (
+			!rejected &&
+			cmd.type === "prompt" &&
+			["idle-exit", "nested-spawn"].includes(process.env.REVIVAL_TEST_MODE ?? "")
+		) {
 			setTimeout(() => {
 				process.stdout.write(
 					`${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }] } })}\n`,

@@ -88,7 +88,7 @@ session: /path/to/session.jsonl
 - Header: status icon, `agent_spawn`, quoted label, and muted metadata. Time comes from shared state. Background `renderCall` is empty because background spawn uses a separate result card. Foreground metadata includes nested-subtree counters (`done n/total · n running · …`) using the widget vocabulary; see the single-display rule below.
 - Body: a mixed activity stream starting with the prompt, then thinking, tool calls, and streamed text. Older content leaves the collapsed preview as output grows.
 - Footer: only `session: <path>`.
-- Thinking: the `thinking` parameter accepts `"off"` through `"max"`; omission inherits the dispatching session's level.
+- Thinking: the `thinking` parameter accepts `"off"` through `"max"`; omission uses the plugin's configured default, then inherits the dispatching session's level.
 - The tools call-record field distinguishes omission (`all (default)`) from an explicit empty allowlist (`[] (agent_send always kept)`). Nonempty allowlists show their supplied names. An empty array must never be labeled as the default or as all tools.
 
 **Background spawn result card**, updated in place:
@@ -184,6 +184,7 @@ completion-inbox.ts — session-scoped batching and idle wake control
 tree-display.ts     — subtree routing to cards, widgets, or ancestors
 registry.ts         — child lifecycle, completion policy, and delivery
 model.ts            — model resolution
+context-window.ts   — child-only native model context-window cap extension
 types.ts            — shared event and result types
 render.ts           — notification payload rendering and card shell
 widget.ts           — conversation agent list
@@ -300,6 +301,13 @@ automatic result: batched turn_end / agent_before_settle entries;
 
 - No default deadline. The optional `timeoutMs` is the only elapsed-time limit. It bounds each turn: the first one and every wake of a resident agent. A timed-out wake reports `stopped` and the agent closes; `agent_send` resumes it from its session.
 - No token limit. `get_session_stats` supplies display-only usage information.
+
+### Child defaults and context window
+
+- `pi-subagents.json` optionally sets `model`, `thinking`, and `contextWindow`. Omitting them preserves model/thinking inheritance and the model's own context window. Explicit `agent_spawn` model/thinking arguments win over config defaults; configured but unavailable models fail before spawning. Existing saved sessions retain their recorded model and thinking on revival.
+- The root configuration is passed in reserved child environment fields, alongside depth and identity, so nested children share the same defaults. Every new or revived child with a configured cap explicitly loads `context-window.ts`, even when the parent loaded this package only with `-e`.
+- `contextWindow` is a positive safe integer in tokens. The child extension caps active and catalog model objects inside that child process, preserving model identity, provider behavior, and thinking without extra `setModel` calls or model-change entries. Startup, model selection, and run/context hooks reapply the cap; shutdown restores objects only if their capped values have not since changed. No parent model object, settings file, registry, or credentials are modified.
+- Pi's native compaction settings, prompting, hooks, and continuation behavior are unchanged. The native threshold remains `contextTokens > effectiveWindow - reserveTokens`. A 500000-token cap with Pi's default 16384-token reserve yields a 483616-token threshold. No `compactAt` setting, `/compact` command, hard per-request truncation, or cumulative usage limit is added.
 
 ### Session storage
 

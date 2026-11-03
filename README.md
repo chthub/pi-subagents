@@ -26,7 +26,7 @@ Pi has no built‑in sub‑agents. So heavy, parallel, or context‑heavy work c
 - **Stay in control** — `agent_send` redirects a running agent (or wakes an idle one); `agent_stop` stops its process. Final replies return automatically, carrying blocking questions and the final report; at the default depth, a child also has `agent_send` to `@parent`, for non-blocking questions only.
 - **Follow-ups keep context** — a finished agent stays resident by default (idle, zero tokens; ~180 MB RAM each), and `agent_send` resumes the saved session if its process is gone or remains alive after a failed/stopped turn. A sub-agent that needs information or a decision ends its reply with the question; the parent answers with `agent_send` and the agent continues where it stopped. A non-blocking question goes to `@parent` with `agent_send` mid-turn, and the child keeps working.
 - **Pi‑native** — rendering, sessions, and attach all reuse pi's own mechanisms; the cards look like built‑in tools because they are.
-- **Inherit or override** — a child inherits your model and thinking level by default; override it per child. A cheap model for recon, a strong one for the build.
+- **Configure or override** — set default child models, thinking levels, and a context-window cap; override model and thinking per child. Without defaults, children inherit your model and thinking level. A cheap model for recon, a strong one for the build.
 - **No hidden limits** — no token ceiling, no deadline, no concurrency cap by default. An optional `timeoutMs` adds a guardrail when you want one.
 - **Reviewable** — every session persists and is never deleted; attach any result with `pi --session <path>`.
 - **Nesting on request** — sub-agents cannot spawn by default; raise `maxDepth` in the config file to allow it.
@@ -134,6 +134,13 @@ Below the editor, one line per sub-agent of this conversation — running, idle,
 | Key | Default | Meaning |
 |---|---|---|
 | `maxDepth` | `1` | Levels of agents allowed below the main session. `1`: the main session spawns sub-agents, sub-agents cannot spawn. `2`: sub-agents may spawn one more level. The main session's value applies to the whole tree; a sub-agent at the limit keeps only `agent_send`, restricted to `@parent`. |
+| `model` | inherited | Default model for new children, using the same provider/model ID or fuzzy matching as `agent_spawn`. An unavailable configured model produces an error, with no silent fallback. |
+| `thinking` | inherited | Default thinking level for new children: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Pi clamps it to the selected model's capabilities. |
+| `contextWindow` | model's window | Optional positive integer token cap, applied only inside child processes. The effective window is the smaller of this value and the model's window. |
+
+For example, add `"model": "provider/model-id"`, `"thinking": "high"`, and `"contextWindow": 500000` to the object. Explicit `agent_spawn` model/thinking arguments override these defaults. Saved-session recovery retains the saved model and thinking level, and reapplies the context cap. The main session's configuration is passed down to nested children; it never changes the main session's model, window, or settings. `/reload` applies updated configuration to future spawns and revivals.
+
+Auto-compaction keeps Pi's existing settings and summary prompts. Its threshold is `effectiveWindow - reserveTokens`, not a fixed percentage. With a 500000-token effective window and Pi's default 16384-token reserve, it triggers above 483616 tokens. `contextWindow` is a context budget for native compaction, not a total usage limit or a hard per-request truncation. This plugin adds no `compactAt` setting or `/compact` command.
 
 An invalid value falls back to its default, with a warning in the TUI.
 
@@ -153,8 +160,8 @@ The directory lives **outside** pi's standard session tree so `pi -r` (resume) s
 |---|---|---|---|
 | `prompt` | string | **required** | Self‑contained task description for the sub‑agent. |
 | `label` | string | required | Short label shown on the tool card, notification card, widget row, and session name. |
-| `model` | string | inherited | Override the sub‑agent's model. Specified but not registered → **error, no silent fallback**. |
-| `thinking` | `"off"`…`"max"` | inherited | Override thinking level; omit to run at your current session's level. |
+| `model` | string | configured, else inherited | Override the sub‑agent's model. Specified but not registered → **error, no silent fallback**. |
+| `thinking` | `"off"`…`"max"` | configured, else inherited | Override thinking level; omission uses the plugin default, then your current session's level. |
 | `tools` | string[] | all | Whitelist of tool names visible to the sub‑agent — anything else is invisible. `agent_send` is always kept; no need to list it. |
 | `run_in_background` | boolean | `true` | Background (default) returns an `agent_id` immediately and delivers a completion notification carrying the final output; `false` blocks until the result is ready. When omitted in `pi -p` / json mode it runs in the foreground (the host exits after its reply). Sub-agents don't have this parameter — foreground only. |
 | `timeoutMs` | number | none | Optional limit (ms) for each turn: the task itself and every later turn an `agent_send` starts. On firing, the extension aborts the turn, waits for it to settle (hard-stopping it if it doesn't), and reports it as stopped. |
@@ -189,7 +196,7 @@ The tool addresses only direct children, or, in a sub-agent, `@parent` (its dire
 Spawn a sub‑agent with claude-sonnet to analyze the database design
 ```
 
-No model specified → inherits your current session's model. Same for `thinking` — omit it and the sub-agent runs at your current level; pass `"off"`…`"max"` to override.
+No model specified → uses `model` from `pi-subagents.json`, or inherits your current session's model when not configured. `thinking` follows the same precedence; pass `"off"`…`"max"` to override.
 
 Model **specified but not found** in the registry → error, no silent fallback.
 

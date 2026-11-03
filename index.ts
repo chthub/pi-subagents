@@ -35,6 +35,7 @@
 
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	buildSessionContext,
@@ -50,7 +51,7 @@ import { type AgentCompletion, AgentProcess } from "./agent-process.js";
 import { AgentView } from "./agent-view.js";
 import { prepareChildLaunch } from "./child-launch.js";
 import { registerCompletionInbox } from "./completion-inbox.js";
-import { canSpawnAt, envInt, loadConfig } from "./config.js";
+import { canSpawnAt, envInt, loadConfig, parseConfig, THINKING_LEVELS } from "./config.js";
 import { type AgentActivity, type AgentTreeEvent, MSG_STATUS_KEY, TREE_STATUS_KEY } from "./event-interpret.js";
 import { createLiveChannels } from "./live-output.js";
 import { resolveModel } from "./model.js";
@@ -245,12 +246,14 @@ const SpawnModelField = Type.Optional(
 	Type.String({
 		description:
 			'Model for the sub-agent — provider/modelId or fuzzy name (e.g. "haiku", "sonnet"). ' +
-			"Omit to inherit your current model.",
+			"Omit to use the configured sub-agent model, or inherit your current model when not configured.",
 	}),
 );
 const SpawnThinkingField = Type.Optional(
-	StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"], {
-		description: 'Reasoning intensity for the sub-agent ("off"…"max"). Omit to inherit your current thinking level.',
+	StringEnum(THINKING_LEVELS, {
+		description:
+			'Reasoning intensity for the sub-agent ("off"…"max"). Omit to use the configured sub-agent thinking level, ' +
+			"or inherit your current thinking level when not configured.",
 	}),
 );
 const SpawnToolsField = Type.Optional(
@@ -516,17 +519,27 @@ export default function (pi: ExtensionAPI) {
 	// limit this process registers no spawn/stop tools and nothing to enable,
 	// only an @parent-only agent_send in a child, and hides the coordination
 	// skill it could not act on.
-	const { config, warnings: configWarnings } = loadConfig();
+	const inheritedConfig = HAS_PARENT ? process.env.PI_SUBAGENT_CONFIG_JSON : undefined;
+	const { config, warnings: configWarnings } = inheritedConfig ? parseConfig(inheritedConfig) : loadConfig();
 	const maxDepth = envInt(process.env.PI_SUBAGENT_MAX_DEPTH) ?? config.maxDepth;
 	const canSpawn = canSpawnAt(MY_DEPTH, maxDepth);
 	const childrenCanSpawn = canSpawnAt(MY_DEPTH + 1, maxDepth);
 	const registerTool: ExtensionAPI["registerTool"] = canSpawn ? pi.registerTool.bind(pi) : () => {};
-	/** Identity and depth for a child process. */
+	/** Identity and root configuration for a child process, including nested/revived children. */
 	const childEnv = (agentId: string): NodeJS.ProcessEnv => ({
 		PI_SUBAGENT_AGENT_ID: agentId,
 		PI_SUBAGENT_DEPTH: String(MY_DEPTH + 1),
 		PI_SUBAGENT_MAX_DEPTH: String(maxDepth),
+		PI_SUBAGENT_CONFIG_JSON: JSON.stringify(config),
+		PI_SUBAGENT_CONTEXT_WINDOW: config.contextWindow === undefined ? "" : String(config.contextWindow),
 	});
+	const childLaunch = (agentId: string) => {
+		const launch = prepareChildLaunch(pi.events, childEnv(agentId));
+		if (config.contextWindow !== undefined) {
+			launch.extensions.push(fileURLToPath(new URL("./context-window.ts", import.meta.url)));
+		}
+		return launch;
+	};
 	if (!canSpawn) {
 		pi.on("before_agent_start", (event) => {
 			event.systemPromptOptions.skills = event.systemPromptOptions.skills.filter(
@@ -713,7 +726,7 @@ export default function (pi: ExtensionAPI) {
 			// host exits after its reply and a background result would be lost.
 			const runInBackground = !HAS_PARENT && (params.run_in_background ?? (ctx.mode === "tui" || ctx.mode === "rpc"));
 
-			const resolved = resolveModel(ctx.modelRegistry, ctx.model, params.model);
+			const resolved = resolveModel(ctx.modelRegistry, ctx.model, params.model ?? config.model);
 			if (resolved.error) {
 				// Background: render as the status line `Agent <label> start failed:
 				// <reason>` (the id never exists yet — spawn didn't happen).
@@ -788,12 +801,12 @@ export default function (pi: ExtensionAPI) {
 						}),
 			});
 
-			const launch = prepareChildLaunch(pi.events, childEnv(agentId));
+			const launch = childLaunch(agentId);
 			const agent = new AgentProcess({
 				agentId,
 				cwd: ctx.cwd,
 				model: resolved.model,
-				thinking: params.thinking ?? pi.getThinkingLevel(),
+				thinking: params.thinking ?? config.thinking ?? pi.getThinkingLevel(),
 				tools: params.tools,
 				label,
 				sessionDir: SUBAGENT_SESSION_DIR,
@@ -1362,7 +1375,7 @@ export default function (pi: ExtensionAPI) {
 			onFold: () => {},
 		});
 		const live = createLiveChannels({ surfaces: { getWidget: () => widget ?? undefined, tree } });
-		const launch = prepareChildLaunch(pi.events, childEnv(agentId));
+		const launch = childLaunch(agentId);
 		const agent: AgentProcess = new AgentProcess({
 			agentId,
 			label: entry.label,

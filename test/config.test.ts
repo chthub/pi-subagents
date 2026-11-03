@@ -15,6 +15,39 @@ describe("parseConfig", () => {
 		assert.deepEqual(parseConfig('{"maxDepth": 3, "other": true}'), { config: { maxDepth: 3 }, warnings: [] });
 	});
 
+	it("reads optional child defaults without adding a compaction setting", () => {
+		assert.deepEqual(
+			parseConfig('{"model":" gpt-6.1-sol ","thinking":"high","contextWindow":500000,"compactAt":450000}'),
+			{ config: { maxDepth: 1, model: "gpt-6.1-sol", thinking: "high", contextWindow: 500000 }, warnings: [] },
+		);
+	});
+
+	it("rejects invalid optional defaults independently and keeps valid fields", () => {
+		for (const model of [null, "", "  ", 42, "bad\0name"]) {
+			const result = parseConfig(JSON.stringify({ model, thinking: "high", contextWindow: 500000 }));
+			assert.equal(result.config.model, undefined);
+			assert.equal(result.config.thinking, "high");
+			assert.equal(result.config.contextWindow, 500000);
+			assert.equal(result.warnings.length, 1);
+		}
+		for (const thinking of [null, "HIGH", "extreme", 1]) {
+			const result = parseConfig(JSON.stringify({ thinking }));
+			assert.equal(result.config.thinking, undefined);
+			assert.equal(result.warnings.length, 1);
+		}
+		for (const contextWindow of [null, 0, -1, 1.5, "500000", Number.MAX_SAFE_INTEGER + 1]) {
+			const result = parseConfig(JSON.stringify({ contextWindow }));
+			assert.equal(result.config.contextWindow, undefined);
+			assert.equal(result.warnings.length, 1);
+		}
+	});
+
+	it("accepts all supported thinking levels, including off", () => {
+		for (const thinking of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+			assert.equal(parseConfig(JSON.stringify({ thinking })).config.thinking, thinking);
+		}
+	});
+
 	it("falls back to the default with a warning on an invalid value or file", () => {
 		for (const text of ['{"maxDepth": 0}', '{"maxDepth": 1.5}', '{"maxDepth": "2"}', "[1]", "{not json"]) {
 			const { config, warnings } = parseConfig(text);
