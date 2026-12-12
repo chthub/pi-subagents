@@ -50,6 +50,7 @@ import { type AgentFooterData, finishedContextUsage, gitBranch } from "./agent-f
 import { type AgentCompletion, AgentProcess } from "./agent-process.js";
 import { AgentView } from "./agent-view.js";
 import { prepareChildLaunch } from "./child-launch.js";
+import { registerCodexAccessRetry } from "./codex-retry.js";
 import { registerCompletionInbox } from "./completion-inbox.js";
 import { canSpawnAt, envInt, loadConfig, parseConfig, THINKING_LEVELS } from "./config.js";
 import { type AgentActivity, type AgentTreeEvent, MSG_STATUS_KEY, TREE_STATUS_KEY } from "./event-interpret.js";
@@ -563,6 +564,7 @@ export default function (pi: ExtensionAPI) {
 		return { isError: true };
 	});
 
+	registerCodexAccessRetry(pi);
 	const inbox = registerCompletionInbox(pi);
 	// Concurrent messages share one preflight, then each is delivered normally.
 	const revivals = new Map<string, Promise<string | undefined>>();

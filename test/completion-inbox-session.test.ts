@@ -16,6 +16,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { registerCodexAccessRetry } from "../codex-retry.js";
 import { type CompletionNotice, registerCompletionInbox } from "../completion-inbox.js";
 import { completionNotification } from "../notification.js";
 
@@ -25,6 +26,9 @@ function result(id: string): CompletionNotice {
 		{ completionId: id, status: "completed", output: `result ${id}`, stats: { tokens: 1, toolUses: 0, durationMs: 1 } },
 	);
 }
+
+type ScriptedReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> &
+	Partial<Pick<AssistantMessage, "provider" | "api">>;
 
 async function setup(
 	t: TestContext,
@@ -82,7 +86,7 @@ async function setup(
 	await session.bindExtensions({ mode: "rpc", onError: (e) => errors.push(e.error) });
 	deliver = capture();
 	const requests: string[] = [];
-	let reply: (n: number) => Pick<AssistantMessage, "content" | "stopReason"> = () => ({
+	let reply: (n: number) => ScriptedReply = () => ({
 		content: [{ type: "text", text: "done" }],
 		stopReason: "stop",
 	});
@@ -93,7 +97,7 @@ async function setup(
 		// after its last tool returns despite the operation being cancelled.
 		if (!options?.signal?.aborted) requests.push(JSON.stringify(context.messages));
 		if (requests.length > 5) throw new Error("Unexpected model loop in offline test");
-		const response: Pick<AssistantMessage, "content" | "stopReason"> = options?.signal?.aborted
+		const response: ScriptedReply = options?.signal?.aborted
 			? { content: [], stopReason: "aborted" }
 			: reply(requests.length);
 		const stream = createAssistantMessageEventStream();
@@ -148,6 +152,76 @@ async function setup(
 			reply = fn;
 		},
 	};
+}
+
+const accessError: ScriptedReply = {
+	api: "openai-codex-responses",
+	provider: "openai-codex",
+	content: [],
+	stopReason: "error",
+	errorMessage: "Codex error: Unable to verify model access right now. Please retry.",
+};
+
+test("Pi retries a transient Codex access check within one turn without replaying tools", async (t) => {
+	let executions = 0;
+	const h = await setup(t, (pi) => {
+		registerCodexAccessRetry(pi);
+		pi.registerTool({
+			name: "collect",
+			label: "Collect",
+			description: "Offline test",
+			parameters: Type.Object({}),
+			execute: async () => {
+				executions++;
+				return { content: [{ type: "text", text: "collected" }], details: undefined };
+			},
+		});
+	});
+	h.session.settingsManager.applyOverrides({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } });
+	h.session.setActiveToolsByName(["collect"]);
+	const events: string[] = [];
+	h.session.subscribe((event) => events.push(event.type));
+	h.reply((n) => {
+		if (n === 1)
+			return { content: [{ type: "toolCall", id: "call-1", name: "collect", arguments: {} }], stopReason: "toolUse" };
+		if (n === 2) return accessError;
+		return { content: [{ type: "text", text: "done" }], stopReason: "stop" };
+	});
+	await h.session.prompt("work");
+	assert.equal(executions, 1);
+	assert.equal(h.requests.length, 3);
+	assert.match(h.requests[2], /collected/);
+	assert.doesNotMatch(h.requests[2], /Unable to verify/);
+	assert.deepEqual(
+		events.filter((type) => type.startsWith("auto_retry") || type === "agent_settled"),
+		["auto_retry_start", "auto_retry_end", "agent_settled"],
+	);
+	assert.deepEqual(h.errors, []);
+});
+
+test("a fresh session retries its first Codex request without spawning a sub-agent", async (t) => {
+	const h = await setup(t, registerCodexAccessRetry);
+	h.session.settingsManager.applyOverrides({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } });
+	h.reply((n) => (n === 1 ? accessError : { content: [{ type: "text", text: "done" }], stopReason: "stop" }));
+	await h.session.prompt("work");
+	assert.equal(h.requests.length, 2);
+	assert.deepEqual(h.errors, []);
+});
+
+for (const [scenario, enabled, error, expected] of [
+	["exhausted retry budget", true, accessError, 2],
+	["disabled retries", false, accessError, 1],
+	["permanent denial", true, { ...accessError, errorMessage: "Codex error: Access denied. Please retry." }, 1],
+	["other provider", true, { ...accessError, provider: "openai" }, 1],
+] as const) {
+	test(`Codex access check: ${scenario}`, async (t) => {
+		const h = await setup(t, registerCodexAccessRetry);
+		h.session.settingsManager.applyOverrides({ retry: { enabled, maxRetries: 1, baseDelayMs: 1 } });
+		h.reply(() => error);
+		await h.session.prompt("work");
+		assert.equal(h.requests.length, expected);
+		assert.deepEqual(h.errors, []);
+	});
 }
 
 test("real loop: three completions during a tool batch enter request 2, not three follow-ups", async (t) => {

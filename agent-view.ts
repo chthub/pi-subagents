@@ -533,7 +533,8 @@ export class AgentView implements Component, Focusable {
 
 	private streamingLines(width: number): string[] {
 		const entry = this.deps.entry();
-		const lines = this.streaming ? this.streaming.component.render(width) : [];
+		// Pi can share the rendered array across frames. Append activity only to our own copy.
+		const lines = this.streaming ? [...this.streaming.component.render(width)] : [];
 		if (entry?.status === "running") {
 			const activity = entry.activity ? ` ${entry.activity.content.replace(/\s+/g, " ")}` : "";
 			lines.push(

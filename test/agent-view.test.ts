@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { initTheme, SessionManager, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import {
+	AssistantMessageComponent,
+	initTheme,
+	SessionManager,
+	type ToolRenderers,
+} from "@earendil-works/pi-coding-agent";
 import {
 	CURSOR_MARKER,
 	KeybindingsManager,
@@ -753,6 +758,34 @@ const pendingViewDeps = {
 	entry: () => ({ agentId: "test", label: "parent", status: "running" as const, startedAt: 0, indent: 0 }),
 	renderers: (name: string) => (name === "agent_spawn" ? (spawnView as ToolRenderers) : undefined),
 };
+
+test("redrawing a live assistant message keeps one current activity line", (t) => {
+	// Pi 1.10 reuses the rendered array; exercise that contract on older Pi too.
+	const render = AssistantMessageComponent.prototype.render;
+	let cached: string[] | undefined;
+	t.mock.method(
+		AssistantMessageComponent.prototype,
+		"render",
+		function (this: AssistantMessageComponent, width: number) {
+			cached ??= render.call(this, width);
+			return cached;
+		},
+	);
+	const entry = { ...pendingViewDeps.entry(), activity: { style: "thinking" as const, content: "Thinking..." } };
+	const { view, emit, update, text } = setup(async () => [], { entry: () => entry });
+	t.after(() => view.dispose());
+	emit({ type: "message_start", message: message() });
+	update({ type: "text_delta", contentIndex: 0, delta: "live message" });
+	for (let i = 0; i < 5; i++) {
+		const frame = text();
+		assert.equal(frame.match(/Working… Thinking\.\.\./g)?.length, 1);
+	}
+	entry.activity.content = "Reading";
+	const frame = text();
+	assert.match(frame, /Working… Reading/);
+	assert.doesNotMatch(frame, /Thinking\.\.\./);
+	assert.match(frame, /live message/);
+});
 
 test("transcript reload and repeated view disposal release renderer clocks without stopping tools", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
