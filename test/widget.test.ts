@@ -3,7 +3,7 @@ import { describe, it, test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { Roster } from "../roster.js";
 import { formatElapsed, Spinner } from "../ui/spinner.js";
-import { AgentWidget, activityToRows, pickVisible, renderAgentLine } from "../widget.js";
+import { AgentWidget, activityToRows, renderAgentLine } from "../widget.js";
 
 test("bottom list elapsed time uses English seconds and automatically switches to minutes", () => {
 	for (const [ms, expected] of [
@@ -53,7 +53,7 @@ describe("activityToRows — pure data (width clipping lives in the widget rende
 
 // ── Bottom agent list ────────────────────────────────────
 //
-// Rows persist after an agent ends (with its terminal status); ending an
+// Roster entries persist even when their rows fold into counts. Ending an
 // agent also ends its live nested descendants — nothing will report their
 // end, since the reporter was the process that died.
 
@@ -100,7 +100,7 @@ const agentRow = (id: string, label: string) =>
 	({ agentId: id, label, startedAt: Date.now(), getLatestActivity: () => undefined }) as never;
 
 describe("AgentWidget — the bottom agent list", () => {
-	it("renders below the editor, one line per agent plus a hint line", () => {
+	it("renders below the editor, one line per running agent plus a hint line", () => {
 		const { ui, lines, placement } = capture();
 		const w = new AgentWidget(ui, new Roster(), () => {});
 		w.add(agentRow("jude", "read-only check"));
@@ -134,7 +134,7 @@ describe("AgentWidget — the bottom agent list", () => {
 		w.dispose();
 	});
 
-	it("keeps a finished agent's row with its status instead of removing it", () => {
+	it("keeps the latest failure visible even when nothing is running", () => {
 		const { ui, lines } = capture();
 		const roster = new Roster();
 		const w = new AgentWidget(ui, roster, () => {});
@@ -179,14 +179,13 @@ describe("AgentWidget — the bottom agent list", () => {
 	it("does not open a replacement row when the visible roster changes during a click", () => {
 		const { ui, lines, press, click } = capture();
 		const roster = new Roster();
-		for (const [index, id] of [..."abcdefgh"].entries()) {
-			roster.upsert({ agentId: id, label: id, status: "done", endedAt: index });
-		}
+		roster.upsert({ agentId: "a" });
+		roster.upsert({ agentId: "b" });
 		const opened: string[] = [];
 		const w = new AgentWidget(ui, roster, (id) => opened.push(id));
 		assert.match(lines()[0], /@a/);
 		press(0);
-		roster.upsert({ agentId: "i", label: "new live task", status: "running" });
+		roster.setStatus("a", "idle");
 		assert.match(lines()[0], /@b/);
 		click(0);
 		assert.deepEqual(opened, [], "a row change must not redirect the pending click");
@@ -217,23 +216,59 @@ describe("AgentWidget — the bottom agent list", () => {
 	});
 });
 
-describe("pickVisible — which agents get a line when there are too many", () => {
-	const entry = (agentId: string, status: string, endedAt?: number) =>
-		({ agentId, label: agentId, status, startedAt: 0, endedAt, indent: 0 }) as never;
-
-	it("shows everything when it fits", () => {
-		const all = [entry("a", "done", 1), entry("b", "running")];
-		assert.deepEqual(pickVisible(all, 8), { shown: all, hidden: 0 });
+describe("AgentWidget — folded status counts", () => {
+	it("folds inactive agents into one line and restores a woken row without removing any entries", (t) => {
+		const { ui, lines, click } = capture();
+		const roster = new Roster();
+		const opened: string[] = [];
+		const widget = new AgentWidget(ui, roster, (id) => opened.push(id));
+		t.after(() => widget.dispose());
+		assert.deepEqual(lines(), []);
+		for (let i = 0; i < 20; i++) {
+			roster.upsert({ agentId: `a${i}`, status: i < 6 ? "idle" : i < 18 ? "done" : "stopped" });
+		}
+		assert.deepEqual(lines(), [" 6 idle · 12 done · 2 stopped · /agents"]);
+		click(0);
+		assert.deepEqual(opened, []);
+		widget.setStatus("a4", "running");
+		assert.match(lines()[0], /@a4/);
+		assert.equal(lines()[1], " 5 idle · 12 done · 2 stopped · /agents");
+		click(0);
+		assert.deepEqual(opened, ["a4"]);
+		widget.setStatus("a4", "idle");
+		assert.equal(lines().length, 1);
+		assert.equal(roster.list().length, 20);
+		roster.reset();
+		assert.deepEqual(lines(), []);
 	});
 
-	it("keeps live agents, then the most recently finished, in spawn order", () => {
-		const all = [entry("a", "done", 1), entry("b", "running"), entry("c", "done", 3), entry("d", "failed", 2)];
-		const { shown, hidden } = pickVisible(all, 3);
+	it("shows five running rows and the latest failure, counting only hidden entries", (t) => {
+		const { ui, lines, click } = capture();
+		const roster = new Roster();
+		const opened: string[] = [];
+		const widget = new AgentWidget(ui, roster, (id) => opened.push(id));
+		t.after(() => widget.dispose());
+		roster.upsert({ agentId: "waiting", status: "idle" });
+		roster.upsert({ agentId: "latest", status: "failed", endedAt: 30 });
+		roster.upsert({ agentId: "older", status: "failed", endedAt: 10 });
+		for (const agentId of "abcdefg") roster.upsert({ agentId });
+		const out = lines();
+		assert.equal(out.length, 7);
 		assert.deepEqual(
-			shown.map((e: { agentId: string }) => e.agentId),
-			["b", "c", "d"],
+			out.slice(0, 6).map((line) => line.match(/@\w+/)?.[0]),
+			["@a", "@b", "@c", "@d", "@e", "@latest"],
 		);
-		assert.equal(hidden, 1);
+		assert.equal(out[6], " +2 running · +1 failed · 1 idle · /agents");
+		click(5);
+		assert.deepEqual(opened, ["latest"]);
+		roster.setStatus("b", "done");
+		assert.match(lines()[4], /@f\b/);
+		assert.equal(lines()[6], " +1 running · +1 failed · 1 idle · 1 done · /agents");
+		for (const width of [0, 1, 7, 12, 24, 40]) {
+			const narrow = lines(width);
+			assert.ok(narrow.every((line) => visibleWidth(line) <= width));
+			if (width >= 7) assert.match(narrow[6], /\/agents$/);
+		}
 	});
 });
 

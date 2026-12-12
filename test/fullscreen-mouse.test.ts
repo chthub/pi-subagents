@@ -326,7 +326,7 @@ test("fullscreen AgentWidget repeats clicks inside an agent id without losing th
 	t.mock.method(Date, "now", () => 1000);
 	const screen = fullscreen(t);
 	const roster = new Roster();
-	roster.upsert({ agentId: "max", label: "repeat navigation", status: "idle" });
+	roster.upsert({ agentId: "max", label: "repeat navigation", status: "running" });
 	const opened: string[] = [];
 	const ui = {
 		onTerminalInput: screen.tui.addInputListener.bind(screen.tui),
@@ -361,8 +361,14 @@ test("fullscreen AgentWidget bottom rows open once on release and ignore drags, 
 	} as Pick<ExtensionUIContext, "onTerminalInput" | "setWidget">;
 	const roster = new Roster();
 	roster.upsert({ agentId: "max", label: "first task", status: "running", startedAt: Date.now() });
-	roster.upsert({ agentId: "max/sam", label: "nested task", status: "idle", indent: 1, sessionPath: "/session.jsonl" });
-	roster.upsert({ agentId: "max/hidden", label: "no session", status: "idle", indent: 1 });
+	roster.upsert({
+		agentId: "max/sam",
+		label: "nested task",
+		status: "running",
+		indent: 1,
+		sessionPath: "/session.jsonl",
+	});
+	roster.upsert({ agentId: "max/hidden", label: "no session", status: "running", indent: 1 });
 	const opened: string[] = [];
 	const widget = new AgentWidget(ui as ExtensionUIContext, roster, (id) => opened.push(id));
 	screen.cleanup(() => widget.dispose());

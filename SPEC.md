@@ -157,14 +157,13 @@ session: /path/to/session.jsonl
 
 ```text
   ⠋ @max  Check CI configuration   42s  bash: npm test
-  ‖ @zoe  Resident research agent  idle
-  ✓ @kai  Inspect auth module     27s
-  Click to open · /agents
+  ✗ @kai  Inspect auth module      failed
+  6 idle · 12 done · 2 stopped · /agents
 ```
 
 - The roster retains running, idle, done, failed, and stopped agents for this conversation. A finished process does not remove its saved-session entry.
-- Each row shows the agent's ID, task label, elapsed time or status, and latest activity while active. Persistent completion changes the row to idle (`‖`); terminal entries remain available for review and revival.
-- When rows exceed the display budget, prioritize live agents, then the most recently finished, preserving spawn order. The hint shows the number of hidden entries and `/agents`.
+- Show up to five running agents in spawn order, with ID, task label, elapsed time and latest activity. Reserve a separate row below them for the most recent failure.
+- Count only hidden agents in the hint line: additional running and failed agents (prefixed with `+`), then idle, done and stopped counts. Omit zero counts and keep `/agents` visible when space permits. Without running or failed agents, a nonempty roster takes one line. Folding never affects residency, routing or the full `/agents` selector.
 - Clicking a row or invoking `/agents` opens the native agent view. An empty roster hides the list. Resume and reload reconstruct it from the current session branch.
 - Layout uses the terminal width supplied to rendering and pi's visible-width helpers, including zero-width budgets. Render invalidation does not unregister an installed widget; disposal removes it.
 - The agent view honors configured fullscreen scrolling actions and the actual terminal height. Keep the editor visible in short terminals, allow the body viewport to shrink to zero, and preserve the reading position while scrolled away from the bottom. Following the bottom remains automatic. Child renderer invalidation must update the visible transcript at the same width.
@@ -229,7 +228,7 @@ queued → running ──→ completed (notify)
 - Only `agent_settled` finalizes a turn. A later successful low-level run clears an earlier API error, including context-overflow errors recovered by compaction (which need not set `agent_end.willRetry`). An unrecovered error remains failed; process exits and explicit stops retain their own terminal policy.
 - In every session that loads this extension, even before any sub-agent is spawned, use Pi's native retry policy for [transient Codex access checks](#pi-upgrade-watch-codex-access-check-retries). Respect Pi's retry settings and cancellation; never relaunch a child or resubmit a prompt for this error.
 - Root children are persistent by default; children spawned inside a sub-agent are not. Callers may override this. Residency lasts only for the host session. Background spawning is root-only.
-- Idle means a resident RPC process without an active model turn. Notifications and widget rows identify it as idle; it remains addressable until stopped or host exit.
+- Idle means a resident RPC process without an active model turn. Notifications mark it idle and the widget includes it in the idle count; it remains addressable until stopped or host exit.
 - Stop closes stdin for orderly shutdown and marks the running turn `stoppedByControl` to suppress a new completion notification. Running and idle processes both wait for exit, with process-group SIGTERM and then SIGKILL fallbacks for shutdown that does not finish.
 - An idle resident's unexpected process exit releases its registry entry without generating another task result; its saved session remains available for revival.
 - A new explicit parent `agent_send` or user-view message also recovers a direct child whose process remains alive in `failed`/`stopped` state. Keep healthy queued/running/completed resident processes in place. Before replacement, release only the exact terminal instance from the registry and wait for it to exit; retain cleanup ownership in the process map until exit. Never open two process writers on one saved session.
@@ -325,7 +324,7 @@ automatic result: batched turn_end / agent_before_settle entries;
 A subtree has one display destination, determined by its anchor:
 
 - **Foreground**: the subtree fits inside one parent tool call, so descendant counters fold into that tool card (`done n/total · n running · …`) rather than the widget. Nested activity still appears in the card body. Counters cover descendants, not the direct child whose own output occupies the card.
-- **Background**: the child's lifetime extends beyond the tool call, so it and its descendants appear in widget rows with depth indentation.
+- **Background**: the child's lifetime extends beyond the tool call, so the widget tracks it and its descendants. Individual rows use depth indentation.
 
 All nodes report all spawns, foreground and background. At each incoming child connection, intermediate nodes scope the event ID and parent link by that edge and increment depth when forwarding. The root chooses card folding or widget display. Omitting foreground telemetry previously hid foreground descendants of background children and left escaped background descendants with invalid indentation.
 

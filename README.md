@@ -103,13 +103,12 @@ Tool descriptions explain what each call does; the skill explains how the main a
 
 ## Agent list and agent view
 
-Below the editor, one line per sub-agent of this conversation — running, idle, done, failed or stopped:
+Below the editor, Pi shows up to five running agents in spawn order, followed by the most recent failure. One summary line counts the rest by status (`+2 running` means two more are running). When no agents are running or failed, only the summary remains. Use `/agents` to see the full list.
 
 ```
  ⠋ @jude  read-only check   12s  bash: ls -la
- ‖ @yara  keeper            idle
- ✓ @max   auth module       1m3s
- Click to open · /agents
+ ✗ @max   auth module       failed
+ 6 idle · 12 done · 2 stopped · /agents
 ```
 
 - **Click a line** (fullscreen TUI mode, pi's default) or run **`/agents`** (`/agents max` opens one directly) to open that agent's full-screen view: its whole conversation rendered with pi's own components, streaming live while it runs.
@@ -250,7 +249,7 @@ Every sub‑agent is a resident `pi --mode rpc` child with a persisted session:
 - **Background results** — `agent_spawn` returns immediately. Each child settlement queues a `subagent-notification`. While the parent is busy, all ready results enter together after the current response and tool batch, before the next model request—the steering delivery point, implemented through `turn_end` with `agent_before_settle` as a fallback. Delivery does not interrupt generation or tools, use the follow-up queue, or depend on the global steering queue mode. Idle delivery collects the ready batch for one event-loop tick, keeps separate cards, and starts only one model run. It never waits for unfinished children. This prevents queue-induced delay, not reports becoming outdated after subsequent file changes.
 - **Queued replies** — if queued input keeps a child running after a finished reply, its completion preserves all finished direct replies in order, separated by horizontal rules—not just the last one. It still returns once at settlement; tool commentary and failed attempts are not added as reports.
 - **Send/stop** — `agent_send` uses steering in both directions (after the current response/tool batch, before the next request); idle children wake. `agent_stop` closes stdin for a graceful shutdown, without a new completion notification; already queued results remain deliverable.
-- **Resident idle** — by default the child stays resident after completion (idle, zero tokens). A later `agent_send` wakes it to continue the same context; `agent_stop` tears it down. The completion notification and list row carry the `idle` marker.
+- **Resident idle** — by default the child stays resident after completion (idle, zero tokens). A later `agent_send` wakes it to continue the same context; `agent_stop` tears it down. The completion notification carries the `idle` marker, and the summary counts idle agents.
 - **Resume/recover** — `agent_send` or a message typed in the agent view resumes a saved direct-child session when its process is gone **or is still alive in `failed`/`stopped` state**. Recovery waits for the terminal old process to exit before starting `pi --mode rpc --session <path>`; healthy running/idle processes are not restarted. The new explicit message starts the next turn, never an automatic replay of the failed request. Fresh child-launch integration data is collected after cleanup, so an integrated Codex account switch applies to the replacement. Concurrent recovery messages share one replacement; a deliberate stop or session shutdown cancels pending recovery. Parent follow-ups and the view's explicit `/continue` report their answers; ordinary side-chat answers stay private. Delivery failures after a prompt attempt are not blindly retried.
 - **Questions and deliverables** — every spawn prompt tells the child how to use its two channels up. The final reply carries the final report and blocking questions: when blocked, end the reply with the question; the parent answers with `agent_send`. `agent_send` to `@parent` carries only non-blocking questions: send the question and keep working; never blocking questions, progress updates, or results. Completed deliverables return automatically, so the child should not send a separate completion report. A foreground spawn's prompt adds that the parent reads mid-turn messages only after the reply ends, so non-blocking questions go in the reply too. Every child has `agent_send`; a `tools` allowlist never removes it.
 - **Attach / review** — sub‑agent sessions live in `<agent dir>/subagent-sessions/` (see [Configuration](#configuration)). Find the session path in the main conversation and run `pi --session <path>` — or ask the LLM, the notification carries the path too.

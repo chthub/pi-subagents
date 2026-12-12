@@ -73,12 +73,12 @@ test("session_start restores the bottom widget after compaction, UI reset and re
 	const keep = host.manager.appendMessage({ role: "user", content: "continue", timestamp: 2000 });
 	host.manager.appendCompaction("summary", keep, 10000);
 	await host.fire("session_start");
-	assert.match(host.text(), /@max/);
+	assert.equal(host.text(), " 1 done · /agents");
 	host.clearUI();
 	await host.fire("session_shutdown", { reason: "reload" });
 	assert.equal(host.text(), "");
 	await host.fire("session_start");
-	assert.match(host.text(), /@max/);
+	assert.equal(host.text(), " 1 done · /agents");
 	assert.equal(host.registrations(), 2);
 });
 
@@ -98,10 +98,9 @@ test("restarting the session binding re-registers cached widget state on the new
 		],
 	});
 	await host.fire("session_start");
-	assert.match(host.text(), /@zoe/);
-	assert.match(host.text(), /stopped/);
+	assert.equal(host.text(), " 1 stopped · /agents");
 	host.clearUI();
 	await host.fire("session_start");
-	assert.match(host.text(), /@zoe/);
+	assert.equal(host.text(), " 1 stopped · /agents");
 	assert.equal(host.registrations(), 2);
 });

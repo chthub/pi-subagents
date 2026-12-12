@@ -1,21 +1,20 @@
 /**
  * pi-subagents — the bottom agent list.
  *
- * One line per sub-agent of this conversation, live or finished, below the
- * editor: `⠋ @jude  label  12s  bash: ls -la`. Clicking a line (fullscreen
- * mouse mode) opens that agent's view; `/agents` is the keyboard path.
+ * Show running agents and the latest failure below the editor, and count
+ * the rest by status. Click an agent row to open it or use `/agents` for
+ * the full conversation roster.
  *
  * The list renders the Roster. AgentWidget is also the adapter the registry
  * and tree telemetry write through (add / addNested / remove / setStatus /
- * updateActivity) — a removed agent keeps its row with a terminal status
- * instead of disappearing.
+ * updateActivity). Folding a row never removes its roster entry.
  */
 
 import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { type TuiMouseEvent, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentProcess } from "./agent-process.js";
 import type { AgentActivity } from "./event-interpret.js";
-import { isTerminal, type Roster, type RosterActivity, type RosterEntry, type RosterStatus } from "./roster.js";
+import type { Roster, RosterActivity, RosterEntry, RosterStatus } from "./roster.js";
 import { displayAgentId } from "./tree-display.js";
 import { primaryClick } from "./ui/mouse.js";
 import { formatElapsed, SPINNER_TICK_MS, Spinner } from "./ui/spinner.js";
@@ -24,8 +23,7 @@ import type { WidgetResult, WidgetRow, WidgetStatus } from "./ui/widget.js";
 import { atId } from "./views.js";
 
 const WIDGET_KEY = "pi-subagents-list";
-/** Agent lines shown before the rest fold into a `+N more` line. */
-const MAX_LINES = 8;
+const MAX_RUNNING = 5;
 
 interface MouseEventLite {
 	type: TuiMouseEvent["type"];
@@ -91,7 +89,7 @@ export class AgentWidget {
 		this.roster.upsert({ ...agent });
 	}
 
-	/** The agent ended: its row stays, with the terminal status. */
+	/** Keep the terminal status in the full roster. */
 	remove(agentId: string, result?: WidgetResult): void {
 		this.roster.setStatus(agentId, result ?? "stopped");
 	}
@@ -194,8 +192,8 @@ export class AgentWidget {
 	}
 
 	private render(theme: Theme, width: number): string[] {
-		const { shown, hidden } = pickVisible(this.roster.list(), MAX_LINES);
-		const idWidth = Math.max(...shown.map((e) => visibleWidth(atId(displayAgentId(e.agentId)))));
+		const { shown, hidden } = pickVisible(this.roster.list());
+		const idWidth = Math.max(0, ...shown.map((e) => visibleWidth(atId(displayAgentId(e.agentId)))));
 		const lines: string[] = [];
 		this.lineAgents = [];
 		for (const entry of shown) {
@@ -203,21 +201,41 @@ export class AgentWidget {
 			lines.push(renderAgentLine(entry, theme, this.spinner, idWidth, width, hovered));
 			this.lineAgents.push(entry.indent === 0 || entry.sessionPath ? entry.agentId : undefined);
 		}
-		const tail = hidden > 0 ? `… +${hidden} more · /agents` : "Click to open · /agents";
-		lines.push(truncateToWidth(theme.fg("dim", ` ${tail}`), width, ""));
+		const counts = Object.entries(hidden)
+			.filter(([, count]) => count > 0)
+			.map(([status, count]) => `${status === "running" || status === "failed" ? "+" : ""}${count} ${status}`);
+		const summary = counts.join(" · ") || "Click to open";
+		const room = width - visibleWidth("  · /agents");
+		const tail = room > 0 ? ` ${truncateToWidth(summary, room, "…")} · /agents` : "/agents";
+		lines.push(truncateToWidth(theme.fg("dim", tail), width, ""));
 		this.lineAgents.push(undefined);
 		return lines;
 	}
 }
 
-/** Which entries get a line: all of them when they fit; otherwise live agents
- *  first, then the most recently finished — shown in spawn order. */
-export function pickVisible(entries: RosterEntry[], max: number): { shown: RosterEntry[]; hidden: number } {
-	if (entries.length <= max) return { shown: entries, hidden: 0 };
-	const live = entries.filter((e) => !isTerminal(e.status));
-	const finished = entries.filter((e) => isTerminal(e.status)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
-	const keep = new Set([...live, ...finished].slice(0, max));
-	return { shown: entries.filter((e) => keep.has(e)), hidden: entries.length - keep.size };
+/** Running rows keep spawn order. The latest failure has its own slot. */
+function pickVisible(entries: RosterEntry[]) {
+	const shown: RosterEntry[] = [];
+	const hidden: Record<RosterStatus, number> = { running: 0, failed: 0, idle: 0, done: 0, stopped: 0 };
+	let latestFailure: RosterEntry | undefined;
+	for (const entry of entries) {
+		if (entry.status === "running" && shown.length < MAX_RUNNING) {
+			shown.push(entry);
+			continue;
+		}
+		hidden[entry.status]++;
+		if (
+			entry.status === "failed" &&
+			(!latestFailure || (entry.endedAt ?? entry.startedAt) >= (latestFailure.endedAt ?? latestFailure.startedAt))
+		) {
+			latestFailure = entry;
+		}
+	}
+	if (latestFailure) {
+		shown.push(latestFailure);
+		hidden.failed--;
+	}
+	return { shown, hidden };
 }
 
 const STATUS_ICON: Record<
